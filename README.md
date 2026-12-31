@@ -1,28 +1,6 @@
 # Olist E-commerce Data Engineering Pipeline
 
-Airflow + PySpark + PostgreSQL 기반 Batch Data Engineering Pipeline
-
-Kaggle의 Brazilian E-Commerce Public Dataset(Olist)을 대상으로, 데이터 검증부터 PySpark 변환, PostgreSQL Star Schema 적재, 품질 재검증, FastAPI/Tableau serving까지 하나의 배치 파이프라인으로 구성한 프로젝트입니다. 오케스트레이션은 Airflow가 담당하고, 정제·집계는 PySpark, 분석용 저장소는 PostgreSQL 기반 Star Schema를 사용했습니다.
-
----
-
-## 목차
-
-1. [Architecture](#architecture)
-2. [Airflow DAG](#airflow-dag)
-3. [Data Warehouse (Star Schema)](#data-warehouse-star-schema)
-4. [Incremental Order Ingestion](#incremental-order-ingestion)
-5. [Engineering Highlights](#engineering-highlights)
-6. [Tech Stack](#tech-stack)
-7. [Testing & CI](#testing--ci)
-8. [실행 방법 (Local)](#실행-방법-local)
-9. [Azure 배포 (Production)](#azure-배포-production)
-10. [결과](#결과)
-11. [Engineering Decisions](#engineering-decisions)
-12. [Known Limitations](#known-limitations)
-13. [느낀 점](#느낀-점)
-14. [이 프로젝트가 도움이 될 사람](#이-프로젝트가-도움이-될-사람)
-15. [폴더 구조 / API / Tableau](#폴더-구조--api--tableau)
+Kaggle의 브라질 이커머스 데이터(Olist)를 검증하고 PySpark로 변환한 뒤 PostgreSQL Star Schema에 적재하는 배치 파이프라인입니다. 적재한 데이터는 FastAPI 대시보드와 Tableau에서 볼 수 있습니다. 순서 관리는 Airflow가 맡습니다.
 
 ---
 
@@ -141,8 +119,8 @@ curl -X POST http://localhost:8000/ingest/orders \
 
 ## Engineering Highlights
 
-**Data Quality — 3단계로 분리**
-검증을 한 곳에 몰지 않고 세 지점에서 나눠서 확인합니다. ingestion 직후(`data_validation.py`)에는 스키마·Null 비율·PK·FK 무결성을, Spark 변환 단계(`spark_transformations.py`)에서는 가격 이상치를 IQR 기준으로 캡핑(삭제 대신 상한값으로 클리핑, 매출 총합 왜곡 방지)하는 처리를, 적재 이후(`quality_check.py`)에는 웨어하우스에 실제로 들어간 row 수와 핵심 키 컬럼의 null 여부를 재검증합니다. FK 위반은 완전히 막지 않고 비율이 10%를 넘을 때만 실패시키는데, 취소된 주문처럼 정상적으로도 소량 발생할 수 있는 사례를 무리하게 막지 않기 위해서입니다.
+**Data Quality, 3단계로 분리**
+검증을 한 곳에 몰지 않고 세 지점에서 나눠서 확인합니다. ingestion 직후(`data_validation.py`)에는 스키마·Null 비율·PK·FK 무결성을, Spark 변환 단계(`spark_transformations.py`)에서는 가격 이상치를 IQR 기준 상한값으로 낮추는 처리를(행을 지우지는 않지만 매출 합계는 원본보다 작아집니다), 적재 이후(`quality_check.py`)에는 웨어하우스에 실제로 들어간 row 수와 핵심 키 컬럼의 null 여부를 재검증합니다. FK 위반은 완전히 막지 않고 비율이 10%를 넘을 때만 실패시키는데, 취소된 주문처럼 정상적으로도 소량 발생할 수 있는 사례를 무리하게 막지 않기 위해서입니다.
 
 **Idempotency / Upsert**
 같은 배치를 두 번 돌려도 중복이 쌓이지 않아야 해서, `fact_sales`와 dimension 테이블은 PK 기준 `INSERT ... ON CONFLICT DO UPDATE`로 적재합니다(`dw_loader.py`). 반면 `mart.*` 아래 집계 테이블은 "이번 배치 기준 전체 재계산" 값이라 이전 결과와 행 단위로 병합하는 게 의미가 없어서, 배치마다 `TRUNCATE` 후 통째로 재적재하도록 다르게 처리했습니다.
@@ -250,76 +228,51 @@ Terraform이나 Bicep 같은 IaC는 레포에 없고, App Service/PostgreSQL 리
 
 ## 결과
 
-캡처 기준 총 매출 R$ 16,088,223.58, 재구매율 3.1%, 평균 배송일과 환불률까지 포함한 KPI가 대시보드에 반영됩니다.
+재구매율, 평균 배송일, 환불률 같은 지표를 대시보드에서 확인할 수 있습니다. 매출은 가격 상한값 보정을 거친 값이라 원본 데이터의 합계보다 작게 나옵니다.
 
 ![Web Dashboard](./images/Dashboard.png)
 
-`extract_task`부터 `notify_task`까지 7개 태스크가 순서대로 실행되고 전부 성공(초록색)으로 끝난 Airflow Graph View입니다.
+7개 태스크가 순서대로 모두 성공한 Airflow Graph View입니다.
 
 ![Airflow DAG](./images/Airflow.png)
 
-Tableau 워크북(`tableau/olist_dashboard.twb`)은 월별 매출, 카테고리별 매출(Top 20), 지역별 매출, 판매자별 매출(Top 20) 네 개 시트로 구성했습니다. 지역별 매출에서는 SP(상파울루)가 압도적으로 큽니다.
+Tableau 워크북(`tableau/olist_dashboard.twb`)에는 월별, 카테고리별(상위 20), 지역별, 판매자별(상위 20) 매출 시트가 있습니다. 지역별로는 SP(상파울루)가 압도적으로 큽니다.
 
 ![Tableau Dashboard](./images/Tableau.png)
 
-동일한 입력으로 파이프라인을 두 차례 실행해 중복 적재가 발생하지 않는 것도 확인했습니다. (Tableau 파일의 경우 ecommerce_database 파일을 다운받으신 후 비밀번호 입력하고 들어가서 원하는 데이터 분석을 할 수 있도록 기존 예시 시트 전부 비워놓았습니다.)
+같은 입력으로 파이프라인을 두 번 돌려 중복 적재가 없는 것도 확인했습니다.
 
 ---
 
 ## Engineering Decisions
 
-**Why Airflow?**
-단순 Python 스크립트를 cron으로 돌리는 대신 Airflow를 쓴 이유는 태스크 간 의존성, 재시도, 실패 알림, 실행 이력 추적이 파이프라인이 늘어날수록 스크립트 하나로는 관리가 안 되기 때문입니다. 태스크를 7단계로 쪼갠 것도 필요한 단계만 재실행할 수 있게 하려는 목적입니다.
+**Airflow를 쓴 이유.** cron으로 스크립트를 돌리면 태스크 사이의 순서, 재시도, 실패 알림, 실행 이력을 직접 챙겨야 합니다. 태스크를 7개로 나눈 덕분에 실패한 단계부터 다시 돌릴 수 있습니다.
 
-**Why PySpark?**
-Olist 데이터셋(주문 10만 건 규모) 자체는 pandas로도 충분히 처리 가능한 크기라는 걸 알고 시작했습니다. 그럼에도 Spark를 쓴 이유는, 실무 배치 파이프라인에서 자주 쓰이는 분산 처리 API(`Window`, `groupBy().agg()`)를 pandas가 아니라 Spark의 실행 모델 위에서 직접 짜보고 싶었기 때문입니다. 예를 들어 `build_customer_features`에서 고객별 재구매 순번을 매길 때 `Window.partitionBy("customer_unique_id").orderBy("order_purchase_timestamp")` + `row_number()`를 썼는데, 이건 pandas의 `groupby().cumcount()`로도 처리할 수 있는 로직을 Spark의 파티션 기반 Window 연산으로 다시 짜보면서 두 방식의 차이를 이해하는 게 목적이었습니다. `shuffle_partitions`은 로컬 단일 노드 환경에서는 기본값(200)이 오히려 과도하다고 판단해 `config.yaml`에서 8로 낮춰뒀습니다. Transform과 Aggregation을 별도 SparkSession/Task로 나눈 것도 Airflow 재시도 단위와 Spark 처리 단위를 맞추기 위해서입니다. 다만 지금 이 프로젝트의 목적은 "이 데이터에 Spark가 필수"라는 주장이 아니라, 분산 처리 프레임워크의 실행 모델을 배치 파이프라인 안에서 다뤄보는 데 있다는 점은 분명히 해두고 싶습니다 — 실제로 수억 건 규모였다면 파티셔닝 전략이나 셔플 튜닝을 이보다 훨씬 깊게 들어가야 했을 겁니다.
+**PySpark를 쓴 이유.** 주문 10만 건은 pandas로도 충분합니다. 그래도 `Window`와 `groupBy().agg()`를 Spark의 실행 방식 위에서 직접 써 보고 싶었습니다. 로컬 단일 노드에서는 shuffle partition 기본값 200이 지나치게 많아 8로 낮췄습니다. 데이터가 수억 건이었다면 파티셔닝과 셔플 튜닝을 훨씬 깊게 해야 했을 겁니다.
 
-**Why Star Schema?**
-단일 테이블에 모든 컬럼을 몰아넣는 이전 구조는 카테고리/판매자/고객 속성이 fact row마다 반복 저장되고, 갱신할 때마다 전체를 다시 써야 했습니다. Olist 데이터셋은 차원이 명확히 나뉘기 때문에 표준적인 Star Schema로 정리해서 분석 쿼리와 BI 연결이 쉬워지도록 했습니다.
+**Star Schema로 설계한 이유.** 처음 구조는 테이블 하나에 모든 컬럼이 있어서 카테고리나 판매자 정보가 행마다 반복됐습니다. 차원이 뚜렷하게 나뉘는 데이터라 Star Schema로 바꿨고, 분석 쿼리와 BI 연결이 쉬워졌습니다.
 
-**Why Upsert?**
-같은 배치를 재실행했을 때 fact/dimension이 중복 적재되지 않아야 한다고 판단해서 PK 기준 upsert를 선택했습니다. 반면 mart 테이블은 매 배치가 전체 재계산 값이라 upsert가 아니라 truncate+insert로 처리했습니다.
+**Upsert와 재적재를 나눈 이유.** fact와 dimension은 재실행해도 중복되지 않아야 해서 PK 기준 upsert를 씁니다. mart는 매번 전체를 다시 계산하는 값이라 비우고 새로 넣습니다.
 
-**Why LocalExecutor (원래는 CeleryExecutor)?**
-처음에는 실제 운영 환경처럼 보이려고 CeleryExecutor + Redis + 별도 worker 컨테이너로 구성했는데, worker가 1개뿐이니 수평 확장 이점 없이 인프라만 복잡해지는 구조였습니다. 지금 규모에서는 LocalExecutor가 더 맞는 선택이라 판단해서 바꿨고, worker를 늘려야 할 상황이 오면 그때 다시 CeleryExecutor로 돌아가면 됩니다.
-
-**Why Incremental Ingestion (ingestion layer에 한정)?**
-정적 데이터셋만으로는 파이프라인이 "계속 들어오는 데이터"를 처리한다는 그림이 나오지 않아서, 최소한 수집 계층에서라도 증분 처리를 보여주고 싶었습니다. downstream까지 증분으로 가져가는 건 Parquet 파티셔닝 문제를 해결한 이후로 미뤄뒀습니다.
+**증분 수집을 수집 단계에만 적용한 이유.** 정적 데이터만으로는 새 데이터가 들어오는 상황을 보여 줄 수 없어 `POST /ingest/orders`를 만들었습니다. 변환과 집계까지 증분으로 바꾸는 일은 Parquet 파티셔닝 문제를 해결한 뒤로 미뤘습니다.
 
 ---
 
 ## Known Limitations
 
-- **downstream 증분 처리 미구현** — Transform/Aggregation은 현재 full-batch입니다. Parquet 파티셔닝 문제 해결이 선행 조건입니다.
-- **날짜 기준 Parquet 파티셔닝 미해결** — `partitionBy` 시도 중 재현 어려운 오류로 `coalesce(2)`로 되돌린 상태입니다. 원인을 다시 조사해야 downstream 증분 처리도 진행할 수 있습니다.
-- **Object Storage 미연동** — 지금은 로컬 파일시스템(`raw → processed → curated → archive`)만 사용하고, S3/Azure Blob 등 클라우드 오브젝트 스토리지 연동은 아직 없습니다.
+- **downstream 증분 처리 미구현**. Transform/Aggregation은 현재 full-batch입니다. Parquet 파티셔닝 문제 해결이 선행 조건입니다.
+- **날짜 기준 Parquet 파티셔닝 미해결**, `partitionBy` 시도 중 재현 어려운 오류로 `coalesce(2)`로 되돌린 상태입니다. 원인을 다시 조사해야 downstream 증분 처리도 진행할 수 있습니다.
+- **Object Storage 미연동**, 지금은 로컬 파일시스템(`raw → processed → curated → archive`)만 사용하고, S3/Azure Blob 등 클라우드 오브젝트 스토리지 연동은 아직 없습니다.
 
 ---
 
-## 느낀 점
+## 만들면서 배운 것
 
-**"안 되는 이유"를 정확히 아는 것도 결과물이라는 것.**
-`partitionBy`로 Parquet을 날짜 기준으로 나누려다가 재현이 잘 안 되는 인코딩 오류에 부딪혔을 때, 처음에는 어떻게든 우회해서 "된다"로 만들고 싶었습니다. 하지만 원인을 못 찾은 채로 억지로 봉합하면 나중에 더 큰 문제로 돌아온다는 걸 알고, `coalesce(2)`로 되돌리고 대신 "왜 안 됐는지, 무엇까지 확인했는지"를 Known Limitations에 정확히 남기는 쪽을 택했습니다. 완성도보다 "지금 이 코드가 정확히 어디까지 하고 어디서부터 안 하는지"를 스스로 아는 게 더 중요하다는 걸 이번에 배웠습니다.
+날짜 기준으로 Parquet을 나누려다가 재현이 잘 안 되는 인코딩 오류를 만났습니다. 원인을 못 찾은 채 덮어 두기는 싫어서 `coalesce(2)`로 되돌리고 한계에 적어 뒀습니다.
 
-**인프라는 화려할수록 좋은 게 아니라 규모에 맞아야 한다는 것.**
-Airflow를 CeleryExecutor + Redis + 별도 worker 컨테이너로 처음 구성했을 때는 "실제 운영 환경 같아 보여서" 뿌듯했습니다. 그런데 worker가 1개뿐이니 수평 확장의 이점은 하나도 없이 컨테이너 개수만 늘어나 있었습니다. LocalExecutor로 되돌리면서, 포트폴리오에서도 "더 복잡한 스택을 쓴 것"이 아니라 "지금 규모에 맞는 선택을 한 것"이 더 설득력 있는 근거가 된다는 걸 체감했습니다.
+Airflow는 처음에 CeleryExecutor와 Redis, worker 컨테이너로 구성했습니다. 운영 환경처럼 보였지만 worker가 하나라 컨테이너만 늘어난 셈이었습니다. 지금은 LocalExecutor를 씁니다.
 
-**Idempotency는 나중에 붙이는 기능이 아니라 처음부터 설계에 들어가야 한다는 것.**
-같은 배치를 두 번 돌려도 중복이 안 쌓여야 한다는 요구사항을 나중에 끼워 넣으려니 upsert 대상과 truncate 대상을 다시 나누는 리팩터링이 필요했습니다. `fact_sales`/`dim_*`처럼 누적되는 테이블과 `mart.*`처럼 매번 전체 재계산되는 테이블의 성격이 다르다는 걸 처음부터 구분해뒀다면 더 깔끔했을 거라는 걸, 만들면서 뒤늦게 배웠습니다.
-
-**DB/Spark 없이도 검증 가능한 로직을 분리하면 테스트가 훨씬 쉬워진다는 것.**
-`_build_upsert_sql`처럼 "SQL 문자열을 만드는 로직"과 "그 SQL을 실제로 실행하는 부분"을 나눠두니, 실제 Postgres 컨테이너 없이도 CI에서 핵심 로직을 검증할 수 있었습니다. 반대로 이번에 CI에 실제로 올라가는 테스트가 45개 중 일부뿐이라는 걸 다시 점검하면서, "테스트를 짰다"와 "그 테스트가 실제로 매 커밋마다 돈다"는 다른 얘기라는 것도 새삼 깨달았습니다.
-
----
-
-## 이 프로젝트가 도움이 될 사람
-
-- **Airflow + Spark + PostgreSQL로 배치 파이프라인 하나를 처음부터 끝까지 구성해보고 싶은 사람** — 데이터 검증 → Spark 정제/집계 → Star Schema 적재 → API/BI serving까지 이어지는 전체 흐름을 하나의 레포에서 참고할 수 있습니다.
-- **pandas는 써봤지만 Spark의 실행 모델(Window, lazy evaluation, shuffle)은 아직 낯선 사람** — `spark_transformations.py`/`spark_aggregations.py`에 pandas로도 할 수 있는 로직을 Spark API로 다시 짠 예시들이 있습니다.
-- **Star Schema/grain 설계를 처음 해보는 사람** — `fact_sales`와 `fact_payment`를 왜 grain이 다르다는 이유로 분리했는지, PK를 왜 복합키로 잡았는지처럼 "설계 이유"를 코드와 README에 같이 남겨뒀습니다.
-- **로컬 Docker Compose로 Airflow를 처음 띄워보는데 CeleryExecutor/LocalExecutor 중 뭘 써야 할지 고민인 사람** — 실제로 CeleryExecutor를 시도했다가 LocalExecutor로 되돌린 과정과 그 이유를 남겨뒀습니다.
-- **정적인 Kaggle 데이터셋으로 "계속 들어오는 데이터"를 다루는 것처럼 포트폴리오를 만들고 싶은 사람** — `POST /ingest/orders` API로 이벤트를 스테이징하고 다음 배치에서 병합하는 패턴을 참고할 수 있습니다. 다만 이 패턴이 ingestion 계층에만 적용되어 있고 downstream은 여전히 full-batch라는 한계는 Known Limitations에 밝혀뒀습니다.
-- **데이터 분석을 위한 정제 후 적재된 데이터가 필요한 사람** — 데이터 웨어하우스에 데이터 적재 후 tableau에 관계 설정까지 완료해 두어 데이터 분석이 필요한 사람들에게 있어 원하는 데이터들만 빠르게 모아 간편하게 시각화하는 것이 가능합니다. 
+멱등성은 나중에 끼워 넣으려니 upsert할 테이블과 비우고 다시 채울 테이블을 다시 나눠야 했습니다. 처음 설계할 때 정했어야 하는 일이었습니다.
 
 ---
 
@@ -350,4 +303,4 @@ ecommerce-pipeline/
 
 **API 주요 엔드포인트**: `/dashboard`, `/kpis`, `/sales/daily|monthly|category|region|hourly`, `/top-products`, `/sellers/ranking`, `/customers`, `/customer/{id}`, `/orders`, `POST /ingest/orders`. 전체 목록과 스키마는 `http://localhost:8000/docs` (Swagger UI)에서 직접 확인할 수 있습니다.
 
-**Tableau**: [`tableau/ecommerce_database.twb`](./tableau/olist_dashboard.twb)를 다운로드하면 `fact_sales`를 소스로 만든 4개 시트를 직접 열어볼 수 있습니다. 워크북 없이 직접 대시보드를 구성하고 싶다면 `sql/mart_views.sql`의 View를 활용하면 됩니다.
+**Tableau**: [`tableau/olist_dashboard.twb`](./tableau/olist_dashboard.twb)를 다운로드하면 `fact_sales`를 소스로 만든 4개 시트를 직접 열어볼 수 있습니다. 워크북 없이 직접 대시보드를 구성하고 싶다면 `sql/mart_views.sql`의 View를 활용하면 됩니다.
